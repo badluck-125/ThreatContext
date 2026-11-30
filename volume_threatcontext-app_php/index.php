@@ -54,6 +54,14 @@ const DB_PASS_DEFAULT = '';
 const LLM_BASE_DEFAULT  = 'http://llm_tier:11434';
 const LLM_MODEL_DEFAULT = 'threatcontext-analyst';
 
+/* Allowed ioc_type values: the STIX 2.1 Cyber-observable Object type
+ * names (OASIS STIX 2.1 spec, section 6) plus the DB default
+ * 'unprovided'. Keeping ioc_type inside this vocabulary is what lets
+ * external tools such as OpenCTI map each tab_ioc row onto a STIX
+ * observable type. */
+const IOC_TYPE_ALLOWED = ['artifact','autonomous-system','directory','domain-name','email-addr','email-message','file','ipv4-addr','ipv6-addr','mac-addr','mutex','network-traffic','process','software','url','user-account','windows-registry-key','x509-certificate','unprovided'];
+
+
 /* Structured-output schema: the LLM is constrained at decoding time
  * to answer with this exact shape. Empty ioc_found == negative answer. */
 const IOC_ANSWER_SCHEMA = [
@@ -73,19 +81,12 @@ const IOC_ANSWER_SCHEMA = [
 ],
 'required' => ['ioc_found'],
 ];
-
 /* Allowed ioc_type values: the STIX 2.1 Cyber-observable Object type
  * names (OASIS STIX 2.1 spec, section 6) plus the DB default
  * 'unprovided'. Keeping ioc_type inside this vocabulary is what lets
  * external tools such as OpenCTI map each tab_ioc row onto a STIX
  * observable type. */
-const IOC_TYPE_ALLOWED = [
-    'artifact', 'autonomous-system', 'directory', 'domain-name',
-    'email-addr', 'email-message', 'file', 'ipv4-addr', 'ipv6-addr',
-    'mac-addr', 'mutex', 'network-traffic', 'process', 'software',
-    'url', 'user-account', 'windows-registry-key', 'x509-certificate',
-    'unprovided',
-];
+const IOC_TYPE_ALLOWED = ['artifact','autonomous-system','directory','domain-name','email-addr','email-message','file','ipv4-addr','ipv6-addr','mac-addr','mutex','network-traffic','process','software','url','user-account','windows-registry-key','x509-certificate','unprovided',];
 
 /* ============================================================
  * Helpers
