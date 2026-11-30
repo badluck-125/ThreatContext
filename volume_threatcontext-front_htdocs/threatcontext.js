@@ -60,9 +60,20 @@
             if (value !== null && typeof value === 'object') {
                 td.appendChild(jsonBox(value));
             } else {
-                td.textContent = (value === null || value === undefined) ? '' : String(value);
-                if (typeof value === 'string' && value.length > 120) {
-                    td.className = 'wrap';
+                var text = (value === null || value === undefined) ? '' : String(value);
+                if (key === 'cve_id' && /^CVE-\d{4}-\d{4,}$/i.test(text)) {
+                    /* Pivot to OpenCVE for the full CVE details. */
+                    var link = document.createElement('a');
+                    link.href = 'https://app.opencve.io/cve/' + encodeURIComponent(text);
+                    link.textContent = text;
+                    link.target = '_blank';
+                    link.rel = 'noopener';
+                    td.appendChild(link);
+                } else {
+                    td.textContent = text;
+                    if (typeof value === 'string' && value.length > 120) {
+                        td.className = 'wrap';
+                    }
                 }
             }
             tr.appendChild(th);
