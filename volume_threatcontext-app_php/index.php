@@ -27,6 +27,7 @@
  *   GET  /exploit-consult -> consult tab_exploit (all records, or one by exploit_id)
  *   GET  /sample-consult  -> consult tab_sample (all records, or all by platform)
  *   GET  /ioc-consult     -> consult tab_ioc (all records, or one by ioc_id)
+ *   GET  /metadata-consult -> operational metadata (max ids, row counts)
  *   DELETE /cve-delete     -> delete a tab_cve record by cve_id
  *   DELETE /exploit-delete -> delete a tab_exploit record by exploit_id
  *   DELETE /sample-delete  -> delete a tab_sample record by internal id
@@ -966,6 +967,42 @@ switch ($path) {
                     db()->prepare('DELETE FROM tab_ioc WHERE ioc_id = :ioc_id')
                         ->execute([':ioc_id' => (int) $ioc_id]);
                     json_response(200, ['ok' => true, 'deleted' => $row]);
+                    break;
+
+                /* ========================================================
+                 * GET /metadata-consult — operational metadata
+                 * Query (exactly one):
+                 *   ?max_iocid      -> highest ioc_id in tab_ioc
+                 *   ?max_exploitid  -> highest exploit_id in tab_exploit
+                 *   ?poll_cve       -> number of rows in tab_cve
+                 *   ?poll_exploit   -> number of rows in tab_exploit
+                 *   ?poll_sample    -> number of rows in tab_sample
+                 *   ?poll_ioc       -> number of rows in tab_ioc
+                 * Integration/monitoring helpers: external tools (e.g.
+                 * OpenCTI connectors) and operators can poll these
+                 * single-value counters instead of full listings.
+                 * Empty tables report 0, not NULL.
+                 * ======================================================== */
+                case '/metadata-consult':
+                    if ($method !== 'GET') { fail(405, 'Use GET.'); }
+                    $metadata_queries = [
+                        'max_iocid'     => 'SELECT COALESCE(MAX(ioc_id), 0) FROM tab_ioc',
+                        'max_exploitid' => 'SELECT COALESCE(MAX(exploit_id), 0) FROM tab_exploit',
+                        'poll_cve'      => 'SELECT COUNT(*) FROM tab_cve',
+                        'poll_exploit'  => 'SELECT COUNT(*) FROM tab_exploit',
+                        'poll_sample'   => 'SELECT COUNT(*) FROM tab_sample',
+                        'poll_ioc'      => 'SELECT COUNT(*) FROM tab_ioc',
+                    ];
+                    $selected = '';
+                    foreach (array_keys($metadata_queries) as $meta_name) {
+                        if (isset($_GET[$meta_name])) { $selected = $meta_name; break; }
+                    }
+                    if ($selected === '') {
+                        fail(400, 'Missing or unknown metadata request. Use one of: '
+                            . implode(', ', array_keys($metadata_queries)));
+                    }
+                    $meta_value = (int) db()->query($metadata_queries[$selected])->fetchColumn();
+                    json_response(200, ['ok' => true, $selected => $meta_value]);
                     break;
 
                     default:
