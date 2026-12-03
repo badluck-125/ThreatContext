@@ -11,17 +11,25 @@ cd ThreatContext
 docker compose up -d
 ```
 
-If you want to input data from exploitDB, run the input script.
-You need to install clone the [exploitDB gitlab](https://gitlab.com/exploit-database/exploitdb) repo first.
-
+If you want to input data from exploitDB, run the input script. 
+You will need [exploitDB installed](https://gitlab.com/exploit-database/exploitdb) on a host that can access the ThreatContext instance.
 ```bash
 bash input_script/input_exploitDB.bash
 ```
+
+You can also input data from vulnerability-poc.
+You will also need [vulnerability-poc to be cloned](https://github.com/fankh/vulnerability-poc/tree/main/2026/CVE-2026-15176) on your host.
+```bash
+bash input_script/input_vulnerability-poc.bash
+```
+
 You can then connect to the presentation tier using this url
 http://127.0.0.1:8080/
 
 Or you can connect to the application tier directly using this url
 http://127.0.0.1:8090/
+
+**If you want to run a local-LLM using a dedicated GPU you need to [install the NVIDIA Container toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) first**
 
 ## API
 
@@ -41,6 +49,7 @@ You can interact with the application with the application tier API endpoint.
 | Consult CVE in ThreatContext | /cve-consult | cve_id(req) | 0={id, cve_id, exploit_id, ioc_id, platform, cve_source, date_added, date_modified} or 'Insert failed' |
 | Consult Exploit in ThreatContext | /exploit-consult | exploit_id(req) | 0={id, exploit_id, exploit_type, exploit_source, date_added, date_modified} or 'Insert failed' |
 | Consult sample in ThreatContext | /sample-consult | platform(req) | 0={id, platform, title, point_of_interest, sample_content, sample_source, date_added, date_modified} or 'Insert failed' |
+| Consult MetaData in ThreatContext | /metadata-consult | ?max_iocid | 0={"return": true, "value": 3125} |
 | Consult IoC in ThreatContext | /ioc-consult | ioc_id(req) | 0={id, ioc_id, ioc_type, ioc_content, date_added, date_modified} or 'Insert failed' |
 | Delete CVE in ThreatContext | /cve-delete | cve_id(req) | 0='deleted' or 'Missing or invalid parameter' |
 | Delete exploit in ThreatContext | /exploit-delete | exploit_id(req) | 0='deleted' or 'Missing or invalid parameter' |
@@ -51,8 +60,6 @@ You can interact with the application with the application tier API endpoint.
 Things to add to ThreatContext
 1. Create an input script for the [vulnerability-poc](https://github.com/fankh/vulnerability-poc) repo
 2. Create an input script for a set of sample
-3. Improve data categorization to enhance application tier flexibility
-4. Transform database schema to be STIX 2.X compliant
-5. Add a TAXII server on the application tier to transport STIX data
-6. Hardenning: Add API token authentication/right
-7. Hardenning: Add a session features for the presentation tier
+3. Add a TAXII server on the application tier to transport STIX data
+4. Hardenning: Add API token authentication/right
+5. Hardenning: Add a session features for the presentation tier
