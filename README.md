@@ -10,6 +10,10 @@ git clone https://github.com/badluck-125/ThreatContext.git
 cd ThreatContext
 docker compose up -d
 ```
+Don't forget to change you environment variable for the database tier
+```bash
+cp .env.example .env
+```
 
 If you want to input data from exploitDB, run the input script. 
 You will need [exploitDB installed](https://gitlab.com/exploit-database/exploitdb) on a host that can access the ThreatContext instance.
