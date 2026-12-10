@@ -62,8 +62,8 @@ You can interact with the application with the application tier API endpoint.
 
 ## Roadmap
 Things to add to ThreatContext
-1. Create an input script for the [vulnerability-poc](https://github.com/fankh/vulnerability-poc) repo
-2. Create an input script for a set of sample
+1. Add capacity for application tier to reach online API on demand
+2. Create an input script for a set of sample data
 3. Add a TAXII server on the application tier to transport STIX data
 4. Hardenning: Add API token authentication/right
 5. Hardenning: Add a session features for the presentation tier
