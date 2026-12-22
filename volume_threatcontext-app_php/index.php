@@ -11,7 +11,8 @@
  *                           span several rows, one per linked IoC)
  *   POST /exploit-entry  -> INSERT INTO tab_exploit (new row; use
  *                           /exploit-update to change an existing one)
- *   POST /sample-entry   -> INSERT INTO tab_sample
+ *   POST /sample-entry   -> INSERT INTO tab_sample (sample_content
+ *                           accepts plain text or a JSON object)
  *   POST /ioc-entry      -> INSERT INTO tab_ioc (manual ingestion; use
  *                           /ioc-update to change an existing one)
  *   POST /cve-update     -> partial UPDATE of one tab_cve row by internal id
@@ -202,6 +203,11 @@ function apply_partial_update(string $table, array $allowed, array $data, int $r
             $params[':point_of_interest'] = $data[$col] === null
                 ? null : json_encode($data[$col]);
             continue;
+        } elseif ($col === 'sample_content') {
+            // TEXT column: plain text stored as-is, JSON object serialized.
+            $params[':sample_content'] = normalize_sample_content($data['sample_content']);
+            $sets[] = 'sample_content = :sample_content';
+            continue;
         } else {
             if (!is_string($data[$col]) || $data[$col] === '') {
                 fail(422, $col . ' must be a non-empty string.');
@@ -243,6 +249,26 @@ function flatten_string_values(array $data, array &$out): void
             flatten_string_values($v, $out);
         }
     }
+}
+
+/* tab_sample.sample_content is a TEXT column that may hold plain text
+ * or a JSON document. The web form sends raw text (which may itself be
+ * JSON); ingestion scripts send structured events as a JSON object.
+ * Accept both: strings are stored exactly as given, objects/arrays are
+ * serialized to compact JSON text. Never let a raw array reach PDO,
+ * which would silently store the literal string "Array". */
+function normalize_sample_content($value): string
+{
+    if (is_string($value)) {
+        if ($value === '') {
+            fail(422, 'sample_content must be a non-empty string or a JSON object.');
+        }
+        return $value;
+    }
+    if (is_array($value)) {
+        return json_encode($value, JSON_UNESCAPED_SLASHES);
+    }
+    fail(422, 'sample_content must be a non-empty string or a JSON object.');
 }
 
 /* ============================================================
@@ -432,7 +458,7 @@ switch ($path) {
                         ':platform'       => $data['platform'],
                         ':title'          => $data['title'],
                         ':poi'            => $poi === null ? null : json_encode($poi),
-                                   ':sample_content' => $data['sample_content'],
+                                   ':sample_content' => normalize_sample_content($data['sample_content']),
                                    ':sample_source'  => $sample_source,
                     ]);
                 } catch (PDOException $e) {
@@ -683,7 +709,9 @@ switch ($path) {
                  * POST /sample-update — partial update of one tab_sample row
                  * Query: ?id=42 (internal id, shown on the consult page)
                  * Body: only the columns to change; point_of_interest must
-                 * be a JSON object (or null to clear it).
+                 * be a JSON object (or null to clear it); sample_content
+                 * accepts plain text or a JSON object (TEXT column:
+                 * objects are stored serialized as JSON text).
                  * ======================================================== */
                 case '/sample-update':
                     if ($method !== 'POST') { fail(405, 'Use POST.'); }
