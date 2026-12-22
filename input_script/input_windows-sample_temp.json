@@ -1,0 +1,6 @@
+
+{
+   "EventID": "5145",
+   "Title": "A network share object was accessed",
+   "Point_of_interest": ["ObjectType", "IpAddress", "IpPort", "ShareName", "AccessMask", "AccessList"]
+}
