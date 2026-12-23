@@ -34,6 +34,12 @@
  *   DELETE /sample-delete  -> delete a tab_sample record by internal id
  *   DELETE /ioc-delete     -> delete a tab_ioc record by ioc_id
  *
+ * The LLM backend of /ioc-request is selected with LLM_PROVIDER:
+ *   ollama (default) -> local threatcontext-analyst (llm_ioc_guess)
+ *   mistral          -> Mistral cloud API (mistral_ioc_guess; needs
+ *                       MISTRAL_API_KEY, system prompt read from
+ *                       MistralModelfile.md next to index.php)
+ *
  * /ioc-request body: {"request": "CVE-2026-109618"}
  *   (GET /index.php/ioc-request?request=CVE-... also accepted for tests)
  *
@@ -56,13 +62,12 @@ const DB_PASS_DEFAULT = '';
 const LLM_BASE_DEFAULT  = 'http://llm_tier:11434';
 const LLM_MODEL_DEFAULT = 'threatcontext-analyst';
 
-/* Allowed ioc_type values: the STIX 2.1 Cyber-observable Object type
- * names (OASIS STIX 2.1 spec, section 6) plus the DB default
- * 'unprovided'. Keeping ioc_type inside this vocabulary is what lets
- * external tools such as OpenCTI map each tab_ioc row onto a STIX
- * observable type. */
-const IOC_TYPE_ALLOWED = ['artifact','autonomous-system','directory','domain-name','email-addr','email-message','file','ipv4-addr','ipv6-addr','mac-addr','mutex','network-traffic','process','software','url','user-account','windows-registry-key','x509-certificate','unprovided'];
-
+/* ============================================================
+ * Configuration — Mistral cloud backend (LLM_PROVIDER=mistral)
+ * compose service name; model created by post_start from Modelfile
+ * ============================================================ */
+const MISTRAL_BASE_DEFAULT  = 'https://api.mistral.ai/v1';
+const MISTRAL_MODEL_DEFAULT = 'mistral-small-latest';
 
 /* Structured-output schema: the LLM is constrained at decoding time
  * to answer with this exact shape. Empty ioc_found == negative answer. */
@@ -340,6 +345,113 @@ function llm_ioc_guess(array $rag_request): array
 }
 
 /* ============================================================
+ * Mistral cloud backend — same contract as llm_ioc_guess():
+ * one RAG request in, one validated ioc_found array out.
+ * Selected with LLM_PROVIDER=mistral in the app tier environment.
+ * ============================================================ */
+
+/* The system prompt lives in MistralModelfile.md, next to this file
+ * (mounted from volume_threatcontext-app_php into /var/www/html), so
+ * it can be tuned like the Ollama Modelfile without touching PHP. */
+function mistral_system_prompt(): string
+{
+    static $prompt = null;
+    if ($prompt === null) {
+        $file = __DIR__ . '/MistralModelfile.md';
+        $raw  = file_get_contents($file);
+        if ($raw === false || trim($raw) === '') {
+            fail(500, 'Mistral system prompt missing or empty: ' . $file);
+        }
+        $prompt = $raw;
+    }
+    return $prompt;
+}
+
+function mistral_ioc_guess(array $rag_request): array
+{
+    $apiKey = getenv('MISTRAL_API_KEY');
+    if ($apiKey === false || $apiKey === '') {
+        fail(500, 'MISTRAL_API_KEY is not configured.');
+    }
+    $base  = rtrim(getenv('MISTRAL_BASE') ?: MISTRAL_BASE_DEFAULT, '/');
+    $model = getenv('MISTRAL_MODEL') ?: MISTRAL_MODEL_DEFAULT;
+
+    $payload = [
+        'model'       => $model,
+        'temperature' => 0.2,
+        'messages'    => [
+            ['role' => 'system', 'content' => mistral_system_prompt()],
+            // json_encode guarantees quotes/backslashes in exploit
+            // content and samples survive as a single JSON string.
+            ['role' => 'user', 'content' => json_encode($rag_request, JSON_UNESCAPED_SLASHES)],
+        ],
+        // Structured output: same contract as Ollama's "format",
+        // enforced at decoding time by the API.
+        'response_format' => [
+            'type' => 'json_schema',
+            'json_schema' => [
+                'name'   => 'ioc_answer',
+                'strict' => true,
+                'schema' => IOC_ANSWER_SCHEMA,
+            ],
+        ],
+    ];
+
+    $ch = curl_init($base . '/chat/completions');
+    curl_setopt_array($ch, [
+        CURLOPT_POST           => true,
+        CURLOPT_POSTFIELDS     => json_encode($payload, JSON_UNESCAPED_SLASHES),
+        CURLOPT_HTTPHEADER     => [
+            'Content-Type: application/json',
+            'Accept: application/json',
+            'Authorization: Bearer ' . $apiKey,
+        ],
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT        => 120,
+    ]);
+    $raw  = curl_exec($ch);
+    $err  = curl_errno($ch);
+    $http = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($err !== 0 || $raw === false) {
+        fail(502, 'Mistral request failed (curl error ' . $err . ').');
+    }
+    $resp = json_decode((string) $raw, true);
+
+    // Cloud-specific failures: 401 bad key, 429 rate limit,
+    // anything else surfaces the API's own error payload.
+    if ($http === 401) { fail(502, 'Mistral rejected the API key (401).'); }
+    if ($http === 429) { fail(503, 'Mistral rate limit reached (429); retry later.'); }
+    if ($http !== 200 || !is_array($resp)
+        || !isset($resp['choices'][0]['message']['content'])) {
+        fail(502, 'Mistral error response: ' . substr((string) $raw, 0, 500));
+    }
+
+    // Answer lives in choices[0].message.content (not message.content
+    // like Ollama). Validate exactly like the Ollama path.
+    $answer = json_decode($resp['choices'][0]['message']['content'], true, 512);
+    if (!is_array($answer) || !isset($answer['ioc_found']) || !is_array($answer['ioc_found'])) {
+        fail(502, 'Mistral returned a malformed answer.');
+    }
+
+    $valid = [];
+    foreach ($answer['ioc_found'] as $ioc) {
+        if (is_array($ioc)
+            && is_string($ioc['ioc_type'] ?? null)
+            && is_string($ioc['ioc_content'] ?? null)
+            && $ioc['ioc_content'] !== '') {
+            $valid[] = [
+                'ioc_type'    => in_array($ioc['ioc_type'], IOC_TYPE_ALLOWED, true)
+                    ? $ioc['ioc_type'] : 'unprovided',
+                'ioc_content' => $ioc['ioc_content'],
+            ];
+        }
+    }
+    return $valid;
+}
+
+/* ============================================================
  * Request routing
  * ============================================================ */
 $method = $_SERVER['REQUEST_METHOD'];
@@ -555,14 +667,16 @@ switch ($path) {
                         'sample'           => $sample_blobs,
                     ];
 
-                    // ---- Log the rag request in file ----
-                    //file_put_contents('/var/www/logs/rag_request.log', $rag_request, FILE_APPEND | LOCK_EX);
-                    $out = fopen('php://stdout', 'w');
-                    fputs($out, json_encode($rag_request));
-                    fclose($out);
-
-                    // ---- Steps 5 + 6: send to ThreatContext-llm, retrieve answer ----
-                    $ioc_found = llm_ioc_guess($rag_request);
+                    // ---- Steps 5 + 6: send to the LLM tier, retrieve answer ----
+                    // LLM_PROVIDER selects the backend: 'ollama'
+                    // (default, local threatcontext-analyst) or 'mistral'
+                    // (cloud API, MISTRAL_API_KEY required).
+                    $provider = strtolower(getenv('LLM_PROVIDER') ?: 'ollama');
+                    if ($provider === 'mistral') {
+                        $ioc_found = mistral_ioc_guess($rag_request);
+                    } else {
+                        $ioc_found = llm_ioc_guess($rag_request);
+                    }
 
                     // ---- Step 6b: negative answer -> inform the user, store nothing ----
                     if (empty($ioc_found)) {
