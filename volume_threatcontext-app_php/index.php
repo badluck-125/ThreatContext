@@ -39,6 +39,12 @@
  *   mistral          -> Mistral cloud API (mistral_ioc_guess; needs
  *                       MISTRAL_API_KEY, system prompt read from
  *                       MistralModelfile.md next to index.php)
+ *   agent            -> ThreatContext-agent (agent_ioc_guess; Mistral
+ *                       Agents SDK agent tier, AGENT_SERVICE_URL default
+ *                       http://agent_tier:8091/analyze). Identifier
+ *                       request: the agent fetches the exploit and
+ *                       chooses the pertinent samples itself via its
+ *                       read-only tools on the database tier.
  *
  * /ioc-request body: {"request": "CVE-2026-109618"}
  *   (GET /index.php/ioc-request?request=CVE-... also accepted for tests)
@@ -68,6 +74,15 @@ const LLM_MODEL_DEFAULT = 'threatcontext-analyst';
  * ============================================================ */
 const MISTRAL_BASE_DEFAULT  = 'https://api.mistral.ai/v1';
 const MISTRAL_MODEL_DEFAULT = 'mistral-small-latest';
+
+/* ============================================================
+ * Configuration — ThreatContext-agent (LLM_PROVIDER=agent)
+ * Mistral Agents SDK agent tier (compose service agent_tier).
+ * It answers with the same ioc_found contract as the other
+ * backends; the agent tier holds the MISTRAL_API_KEY, not PHP.
+ * ============================================================ */
+const AGENT_SERVICE_URL_DEFAULT = 'http://agent_tier:8091/analyze';
+const AGENT_TIMEOUT_DEFAULT     = 180; // s; one turn runs several tool calls
 
 /* Structured-output schema: the LLM is constrained at decoding time
  * to answer with this exact shape. Empty ioc_found == negative answer. */
@@ -452,6 +467,69 @@ function mistral_ioc_guess(array $rag_request): array
 }
 
 /* ============================================================
+ * Agent tier backend — ThreatContext-agent (Mistral Agents SDK)
+ * Identifier request in, validated ioc_found array out: same
+ * contract as llm_ioc_guess() and mistral_ioc_guess().
+ * Selected with LLM_PROVIDER=agent in the app tier environment.
+ *
+ * The request carries identifiers only (cve_id, exploit_id,
+ * platform); the agent tier fetches the exploit (get_exploit)
+ * and chooses the pertinent samples itself (list_samples on the
+ * platform value, get_sample), directly on the database tier.
+ * ============================================================ */
+function agent_ioc_guess(array $agent_request): array
+{
+    $url     = rtrim(getenv('AGENT_SERVICE_URL') ?: AGENT_SERVICE_URL_DEFAULT, '/');
+    $timeout = (int) (getenv('AGENT_TIMEOUT') ?: AGENT_TIMEOUT_DEFAULT);
+
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_POST           => true,
+        CURLOPT_POSTFIELDS     => json_encode($agent_request, JSON_UNESCAPED_SLASHES),
+        CURLOPT_HTTPHEADER     => [
+            'Content-Type: application/json',
+            'Accept: application/json',
+        ],
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT        => $timeout, // a turn with tool calls is slow
+    ]);
+    $raw  = curl_exec($ch);
+    $err  = curl_errno($ch);
+    $http = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($err !== 0 || $raw === false) {
+        fail(502, 'Agent tier request failed (curl error ' . $err . '). Is agent_tier running?');
+    }
+    if ($http !== 200) {
+        // 502 from the service: contract violation or incomplete turn,
+        // with the reason in the JSON body.
+        fail(502, 'Agent tier error response (HTTP ' . $http . '): ' . substr((string) $raw, 0, 500));
+    }
+    $answer = json_decode((string) $raw, true, 512);
+    if (!is_array($answer) || !isset($answer['ioc_found']) || !is_array($answer['ioc_found'])) {
+        fail(502, 'Agent tier returned a malformed answer.');
+    }
+
+    // The agent already answers with STIX 2.1 SCO names, but validate
+    // exactly like the other backends: one defense in depth.
+    $valid = [];
+    foreach ($answer['ioc_found'] as $ioc) {
+        if (is_array($ioc)
+            && is_string($ioc['ioc_type'] ?? null)
+            && is_string($ioc['ioc_content'] ?? null)
+            && $ioc['ioc_content'] !== '') {
+            $valid[] = [
+                'ioc_type'    => in_array($ioc['ioc_type'], IOC_TYPE_ALLOWED, true)
+                    ? $ioc['ioc_type'] : 'unprovided',
+                'ioc_content' => $ioc['ioc_content'],
+            ];
+        }
+    }
+    return $valid;
+}
+
+/* ============================================================
  * Request routing
  * ============================================================ */
 $method = $_SERVER['REQUEST_METHOD'];
@@ -632,47 +710,66 @@ switch ($path) {
                         fail(422, 'No exploit linked to ' . $cve_id . ' (exploit_id ' . $cve['exploit_id'] . ' not found in tab_exploit).');
                     }
 
-                    // ---- Step 3: sample logs for the CVE's platform ----
-                    // (absence of samples is allowed; sample array stays empty)
-                    $stmt = db()->prepare(
-                        'SELECT title, sample_content, point_of_interest
-                        FROM tab_sample
-                        WHERE platform = :platform
-                        ORDER BY date_added DESC'
-                    );
-                    $stmt->execute([':platform' => $cve['platform']]);
-                    $samples = $stmt->fetchAll();
+                    // ---- Steps 3 + 4: RAG preparation (inline-data backends) ----
+                    // The 'agent' backend receives identifiers only and
+                    // fetches the exploit and the pertinent samples itself
+                    // through its read-only database tools: no RAG build.
+                    $provider    = strtolower(getenv('LLM_PROVIDER') ?: 'ollama');
+                    $rag_request = null;
+                    if ($provider !== 'agent') {
+                        // ---- Step 3: sample logs for the CVE's platform ----
+                        // (absence of samples is allowed; sample array stays empty)
+                        $stmt = db()->prepare(
+                            'SELECT title, sample_content, point_of_interest
+                            FROM tab_sample
+                            WHERE platform = :platform
+                            ORDER BY date_added DESC'
+                        );
+                        $stmt->execute([':platform' => $cve['platform']]);
+                        $samples = $stmt->fetchAll();
 
-                    // ---- Step 4: RAG preparation ----
-                    // point_of_interest: flatten every string value of each
-                    // sample's JSONB into one deduplicated array of strings.
-                    $poi_strings  = [];
-                    $sample_blobs = [];
-                    foreach ($samples as $s) {
-                        $sample_blobs[] = $s['sample_content'];
-                        if ($s['point_of_interest'] !== null) {
-                            $poi = json_decode((string) $s['point_of_interest'], true);
-                            if (is_array($poi)) {
-                                flatten_string_values($poi, $poi_strings);
+                        // ---- Step 4: RAG preparation ----
+                        // point_of_interest: flatten every string value of each
+                        // sample's JSONB into one deduplicated array of strings.
+                        $poi_strings  = [];
+                        $sample_blobs = [];
+                        foreach ($samples as $s) {
+                            $sample_blobs[] = $s['sample_content'];
+                            if ($s['point_of_interest'] !== null) {
+                                $poi = json_decode((string) $s['point_of_interest'], true);
+                                if (is_array($poi)) {
+                                    flatten_string_values($poi, $poi_strings);
+                                }
                             }
                         }
+                        $poi_strings = array_values(array_unique($poi_strings));
+
+                        $rag_request = [
+                            'request_type'     => 'ioc_guess',
+                            'exploit_type'     => $exploit['exploit_type'],
+                            'exploit_content'  => $exploit['exploit_content'],
+                            'point_of_interest' => $poi_strings,
+                            'sample'           => $sample_blobs,
+                        ];
                     }
-                    $poi_strings = array_values(array_unique($poi_strings));
 
-                    $rag_request = [
-                        'request_type'     => 'ioc_guess',
-                        'exploit_type'     => $exploit['exploit_type'],
-                        'exploit_content'  => $exploit['exploit_content'],
-                        'point_of_interest' => $poi_strings,
-                        'sample'           => $sample_blobs,
-                    ];
-
-                    // ---- Steps 5 + 6: send to the LLM tier, retrieve answer ----
-                    // LLM_PROVIDER selects the backend: 'ollama'
-                    // (default, local threatcontext-analyst) or 'mistral'
-                    // (cloud API, MISTRAL_API_KEY required).
-                    $provider = strtolower(getenv('LLM_PROVIDER') ?: 'ollama');
-                    if ($provider === 'mistral') {
+                    // ---- Steps 5 + 6: send to the LLM backend, retrieve answer ----
+                    // LLM_PROVIDER selects the backend: 'ollama' (default,
+                    // local threatcontext-analyst), 'mistral' (cloud API,
+                    // MISTRAL_API_KEY required) or 'agent' (ThreatContext-
+                    // agent, the Mistral Agents SDK agent tier).
+                    if ($provider === 'agent') {
+                        // Identifier request: the agent tier fetches the
+                        // exploit (get_exploit) and chooses the pertinent
+                        // samples itself (list_samples on the platform
+                        // value, then get_sample), on the database tier.
+                        $ioc_found = agent_ioc_guess([
+                            'request_type' => 'ioc_guess',
+                            'cve_id'       => $cve_id,
+                            'exploit_id'   => (int) $cve['exploit_id'],
+                            'platform'     => $cve['platform'],
+                        ]);
+                    } elseif ($provider === 'mistral') {
                         $ioc_found = mistral_ioc_guess($rag_request);
                     } else {
                         $ioc_found = llm_ioc_guess($rag_request);
