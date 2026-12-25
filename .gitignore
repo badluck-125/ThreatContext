@@ -1,3 +1,4 @@
+./Mistral-ThreatContext/
 volume_threatcontext-llm_model/
 volume_threatcontext-db_database/
 .env

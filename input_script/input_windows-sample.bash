@@ -1,5 +1,5 @@
 #!/bin/bash
-SAMPLE_FILE="./windows_sample-short.json"
+SAMPLE_FILE="./windows_sample.json"
 METADATA_SAMPLE_FILE="./windows_sample-metadata.json"
 TEMP_OUTPUT_FILE="./input_windows-sample_temp.json"
 API_ENDPOINT_SAMPLE="http://127.0.0.1:8090/index.php/sample-entry"
@@ -34,8 +34,8 @@ do
     jq -n \
     --arg platform "$METADATA_PLATFORM" \
     --arg source "$METADATA_SOURCE" \
-    --slurpfile meta windows_sample-metadata.json \
-    --slurpfile sample windows_sample-short.json \
+    --slurpfile meta $METADATA_SAMPLE_FILE \
+    --slurpfile sample $SAMPLE_FILE \
     '($meta[0][] | select(.EventID == "'"$targetEventID"'")) as $m
     | ($sample[]  | select(.EventID == '"$targetEventID"')) as $s
     | { platform:        $platform,

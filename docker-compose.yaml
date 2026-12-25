@@ -19,6 +19,8 @@ services:
             DB_DSN:  'pgsql:host=database_tier;port=5432;dbname=${POSTGRES_DB}'
             DB_USER: ${POSTGRES_USER}
             DB_PASS: ${POSTGRES_PASSWORD}
+            LLM_PROVIDER: mistral
+            MISTRAL_API_KEY: ${MISTRAL_API_KEY}
         ports:
             - "8090:80"
         volumes:
@@ -40,6 +42,23 @@ services:
             - ./volume_threatcontext-db_database:/var/lib/postgresql
         ports:
             - "5432:5432"
+        networks:
+            - threatcontextLan
+
+    agent_tier:
+        container_name: ThreatContext-agent
+        build:
+            context: ./Mistral-ThreatContext
+        command: ["uvicorn", "service:app", "--host", "0.0.0.0", "--port", "8091"]
+        environment:
+            MISTRAL_API_KEY: ${MISTRAL_API_KEY}
+            POSTGRES_HOST: database_tier
+            POSTGRES_PORT: "5432"
+            POSTGRES_DB: ${POSTGRES_DB}
+            POSTGRES_USER: ${POSTGRES_USER}
+            POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+        ports:
+            - "8091:8091"
         networks:
             - threatcontextLan
 

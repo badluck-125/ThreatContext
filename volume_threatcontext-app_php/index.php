@@ -69,6 +69,14 @@ const LLM_MODEL_DEFAULT = 'threatcontext-analyst';
 const MISTRAL_BASE_DEFAULT  = 'https://api.mistral.ai/v1';
 const MISTRAL_MODEL_DEFAULT = 'mistral-small-latest';
 
+/* Allowed ioc_type values: the STIX 2.1 Cyber-observable Object type
+ * names (OASIS STIX 2.1 spec, section 6) plus the DB default
+ * 'unprovided'. Keeping ioc_type inside this vocabulary is what lets
+ * external tools such as OpenCTI map each tab_ioc row onto a STIX
+ * observable type. */
+const IOC_TYPE_ALLOWED = ['artifact','autonomous-system','directory','domain-name','email-addr','email-message','file','ipv4-addr','ipv6-addr','mac-addr','mutex','network-traffic','process','software','url','user-account','windows-registry-key','x509-certificate','unprovided',];
+
+
 /* Structured-output schema: the LLM is constrained at decoding time
  * to answer with this exact shape. Empty ioc_found == negative answer. */
 const IOC_ANSWER_SCHEMA = [
@@ -88,12 +96,6 @@ const IOC_ANSWER_SCHEMA = [
 ],
 'required' => ['ioc_found'],
 ];
-/* Allowed ioc_type values: the STIX 2.1 Cyber-observable Object type
- * names (OASIS STIX 2.1 spec, section 6) plus the DB default
- * 'unprovided'. Keeping ioc_type inside this vocabulary is what lets
- * external tools such as OpenCTI map each tab_ioc row onto a STIX
- * observable type. */
-const IOC_TYPE_ALLOWED = ['artifact','autonomous-system','directory','domain-name','email-addr','email-message','file','ipv4-addr','ipv6-addr','mac-addr','mutex','network-traffic','process','software','url','user-account','windows-registry-key','x509-certificate','unprovided',];
 
 /* ============================================================
  * Helpers
@@ -397,6 +399,10 @@ function mistral_ioc_guess(array $rag_request): array
         ],
     ];
 
+    $out = fopen('php://stdout','w');
+    fputs($out,json_encode($payload, JSON_UNESCAPED_SLASHES));
+    fclose($out);
+
     $ch = curl_init($base . '/chat/completions');
     curl_setopt_array($ch, [
         CURLOPT_POST           => true,
@@ -409,6 +415,7 @@ function mistral_ioc_guess(array $rag_request): array
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_TIMEOUT        => 120,
     ]);
+
     $raw  = curl_exec($ch);
     $err  = curl_errno($ch);
     $http = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -666,6 +673,10 @@ switch ($path) {
                         'point_of_interest' => $poi_strings,
                         'sample'           => $sample_blobs,
                     ];
+                    // Log the RAG request
+                    $out = fopen('php://stdout','w');
+                    fputs($out,json_encode($rag_request));
+                    fclose($out);
 
                     // ---- Steps 5 + 6: send to the LLM tier, retrieve answer ----
                     // LLM_PROVIDER selects the backend: 'ollama'
